@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-07-20
+
+### Added
+
+- **bh-audit-schema v2.0 vendored** — tag `v2.0.0`, commit `4b505efcd93e1d5f5001b606f7c4dd3252de7ad2`. Provenance recorded in `src/bh_audit_logger/schema/versions/2.0/VENDORED.md`.
+- **`"agent"` actor type** — `ActorType` widened to include `"agent"`. Runtime-safe; exhaustive pattern-match code must add an `"agent"` branch.
+- **`"OVERRIDE"` action type** — `ActionType` gains `"OVERRIDE"` for human-cancels-agent-session events.
+- **`delegation` block** — new `DelegationBlock`, `ActingBlock`, `AuthorizingBlock`, `AgentDescriptorBlock` `TypedDict` types exported at package level, describing agent attribution per RFC 0001.
+- **`DelegationType`** — `Literal["supervised", "autonomous", "scheduled"]`.
+- **`AgentInterface`** — `Literal["ui_driving", "api", "mcp", "cli", "sdk"]`.
+- **`AuditLogger.audit_agent_action()`** — convenience helper that builds the full `delegation` block and emits an agent-actor event. Accepts `acting_subject_id=` to separate the acting agent instance from the authenticating credential (RFC 0001 three-role model); enforces agent-descriptor hygiene (only the six schema keys, string values ≤ 128 chars — rejects free-text/prompt content with `ValueError`).
+- **`AuditLogger.audit_human_override()`** — emits an `OVERRIDE` event for a human interrupting an agent session. Enforces `subject_type="human"` on the actor. Accepts `action_name=` to record the override category (RFC 0001 §7.3, e.g. `"cancel_agent_session"`).
+- **`AuditLogger.audit_agent_session_start()`** — emits `CREATE / name="agent_session_start"` on the `AgentSession` resource (RFC 0001 §7.2 session lifecycle).
+- **`AuditLogger.audit_agent_session_end()`** — emits `UPDATE / name="agent_session_end"` on the `AgentSession` resource.
+- **`audit()` gains `delegation=` and `action_name=` kwargs** — pass a pre-built delegation block directly, or set a named action on any event.
+- **`agent_event_downgrade_mode` config** — controls handling when agent/delegation events are emitted under a v1.x `target_schema_version`. `"raise"` (default) errors loudly; `"strip"` collapses to the authorizing human with a `WARNING`. OVERRIDE events always raise under v1.x regardless of this setting.
+- **Minimal validator: three RFC §6 conditional rules** — (1) `actor.subject_type="agent"` ⇒ `delegation` required; (2) `chain_depth >= 2` ⟺ `parent_agent_session_id` required; (3) `OVERRIDE` ⇒ human actor + `AgentSession` resource with `id` + no `delegation`. Integral-float `chain_depth` values (e.g. `2.0` from re-emitted JSON) are accepted; booleans are not.
+- **Minimal validator: agent-descriptor hygiene on the raw path** — events carrying `delegation.acting.agent` (e.g. via `emit()` or `audit(delegation=...)`) are checked for unknown descriptor keys and over-length values by the always-on validator, mirroring the schema's `additionalProperties: false` / `maxLength: 128`. Closes a PHI/prompt-smuggling path that previously required opt-in `validate_events=True`.
+- **Conformance fixtures** — positive and negative fixture corpus from upstream bh-audit-schema v2.0 under `tests/fixtures/2.0/`.
+- **Migration guide** — `docs/migrating-1.1-to-2.0.md`.
+
+### Changed
+
+- **`target_schema_version` default changed from `"1.1"` to `"2.0"`** — new deployments emit schema 2.0 events by default. Existing services targeting v1.x must pass `target_schema_version="1.1"` explicitly.
+- `target_schema_version` type narrowed: `Literal["1.0", "1.1", "2.0"]`.
+- `default_actor_type` config now accepts `"agent"` in addition to `"human"` / `"service"` (caution: only set `"agent"` if every call supplies a delegation block — bare `audit()` calls will fail minimal validation).
+- **`validate_event()` dispatches on the event's `schema_version`** — a valid v1.0/v1.1 event now validates against its own vendored schema instead of being rejected by the v2.0 `const`. Unsupported versions fall back to the default (2.0) schema.
+- **`jsonschema` extra is now `jsonschema[format-nongpl]`** — `format: date-time` (and other format assertions) are now actually enforced during runtime validation; previously malformed timestamps passed silently. Events built by `AuditLogger` are unaffected (its timestamps were always RFC 3339).
+- **`agent_event_downgrade_mode="strip"` refuses to fabricate attribution** — stripping requires a `delegation.authorizing.subject_id` to collapse to; an agent-actor event with no authorizing human identity raises `ValueError` instead of relabeling the agent credential as human.
+
+### Compatibility
+
+- **Breaking**: `target_schema_version` default changed from `"1.1"` to `"2.0"`. Code relying on the default to emit v1.1 events must add `target_schema_version="1.1"` to config.
+- **Type-level breaking**: `ActorType` and `ActionType` widen — code with exhaustive type-narrowing checks must handle the new values.
+- Runtime behaviour for existing v1.x events is unchanged. Agent/delegation fields are ignored unless you use the new helpers or pass `actor.subject_type="agent"`.
+- To tag and release: `git tag v2.0.0`.
+
 ## [1.1.1] - 2026-05-12
 
 ### Changed
@@ -332,6 +369,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Events conform to bh-audit-schema v1.0
 - All required fields populated: schema_version, event_id, timestamp, service, actor, action, resource, outcome
 
+[2.0.0]: https://github.com/bh-healthcare/bh-audit-logger/compare/v1.1.1...v2.0.0
 [1.1.1]: https://github.com/bh-healthcare/bh-audit-logger/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/bh-healthcare/bh-audit-logger/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/bh-healthcare/bh-audit-logger/compare/v0.4.0...v1.0.0

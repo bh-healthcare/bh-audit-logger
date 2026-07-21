@@ -143,9 +143,9 @@ class TestEmittedEventsValidateAgainstSchema:
         assert len(sink) == 1
         _validate(sink.events[0], schema)
 
-    def test_schema_version_is_1_1(self, logger: AuditLogger, sink: MemorySink) -> None:
+    def test_schema_version_is_2_0(self, logger: AuditLogger, sink: MemorySink) -> None:
         logger.audit("READ", resource={"type": "Patient"})
-        assert sink.events[0]["schema_version"] == "1.1"
+        assert sink.events[0]["schema_version"] == "2.0"
 
 
 class TestMinimalValidation:

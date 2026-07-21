@@ -212,4 +212,5 @@ __marimo__/
 .beads-credential-key
 .claude/
 .cursor/
+.DS_Store
 CLAUDE.md

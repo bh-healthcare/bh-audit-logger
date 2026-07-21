@@ -4,7 +4,7 @@
 
 Cloud-agnostic Python utilities for emitting **privacy-preserving audit events** for behavioral healthcare systems.
 
-Events conform to **bh-audit-schema v1.1**:
+Events conform to **bh-audit-schema v2.0**:
 https://github.com/bh-healthcare/bh-audit-schema
 
 ## Why
@@ -54,7 +54,7 @@ By default, events are emitted as **one compact JSON line** via Python logging (
 ### Example output
 
 ```json
-{"schema_version":"1.1","event_id":"6d3f0f6b-0c1a-4b9f-9d6f-9f6f7f5b2b0a","timestamp":"2026-03-28T12:00:00.000Z","service":{"name":"sample-datalake","environment":"prod"},"actor":{"subject_id":"service_lambda","subject_type":"service"},"action":{"type":"READ","data_classification":"UNKNOWN"},"resource":{"type":"Patient","id":"patient_123"},"outcome":{"status":"SUCCESS"},"correlation":{"request_id":"req_abc"}}
+{"schema_version":"2.0","event_id":"6d3f0f6b-0c1a-4b9f-9d6f-9f6f7f5b2b0a","timestamp":"2026-03-28T12:00:00.000Z","service":{"name":"sample-datalake","environment":"prod"},"actor":{"subject_id":"service_lambda","subject_type":"service"},"action":{"type":"READ","data_classification":"UNKNOWN"},"resource":{"type":"Patient","id":"patient_123"},"outcome":{"status":"SUCCESS"},"correlation":{"request_id":"req_abc"}}
 ```
 
 ## Production usage: container logging
@@ -153,7 +153,7 @@ logger = AuditLogger(
         service_name="my-service",
         validate_events=True,                    # enable runtime validation
         validation_failure_mode="drop",          # "drop" (default), "log_and_emit", or "raise"
-        target_schema_version="1.1",             # "1.0" or "1.1" (default)
+        target_schema_version="2.0",             # "1.0", "1.1", or "2.0" (default)
     )
 )
 ```
@@ -213,11 +213,12 @@ Target a specific schema version for backward compatibility:
 ```python
 config = AuditLoggerConfig(
     service_name="my-service",
-    target_schema_version="1.0",  # emit v1.0-compatible events
+    target_schema_version="1.1",  # emit v1.1-compatible events (default is "2.0")
 )
 ```
 
 When targeting v1.0, DENIED outcomes are automatically downgraded to FAILURE (since v1.0 does not support DENIED).
+When targeting v1.x with agent/delegation events, set `agent_event_downgrade_mode="strip"` to collapse to the authorizing human actor, or leave the default `"raise"` to surface misconfigurations loudly.
 
 ## Sinks
 
@@ -252,7 +253,8 @@ For `DynamoDBSink` production deployment (table creation, IAM, environment confi
 | `id_factory` | `Callable` | `uuid4` | Injectable ID factory for testing |
 | `validate_events` | `bool` | `False` | Enable runtime JSON schema validation |
 | `validation_failure_mode` | `Literal` | `"drop"` | How to handle validation failures: `"drop"`, `"log_and_emit"`, `"raise"` |
-| `target_schema_version` | `Literal["1.0", "1.1"]` | `"1.1"` | Schema version for emitted events |
+| `target_schema_version` | `Literal["1.0", "1.1", "2.0"]` | `"2.0"` | Schema version for emitted events |
+| `agent_event_downgrade_mode` | `Literal["raise", "strip"]` | `"raise"` | Behaviour when agent/delegation events are emitted under a v1.x target |
 | `failure_logger_name` | `str` | `"bh.audit.internal"` | Logger name for internal diagnostics |
 | `max_metadata_value_length` | `int` | `200` | Max string length for metadata values |
 | `enable_integrity` | `bool` | `False` | Enable chain hashing on emitted events |
@@ -285,19 +287,84 @@ from bh_audit_logger import (
 - **Error messages are sanitized** — SSN, email, phone patterns are redacted and messages are length-capped
 - **PHI safety is enforced by tests** that assert synthetic PHI tokens never appear in emitted events
 
+## Agent attribution (v2.0)
+
+v2.0 adds first-class support for AI agent audit trails. Use `audit_agent_action()` to emit a delegated-action event with a full RFC 0001 `delegation` block:
+
+```python
+logger.audit_agent_action(
+    "READ",
+    agent_subject_id="agent_cred_009",
+    agent={"interface": "mcp", "vendor": "acme", "model_family": "model_x", "model_version": "x-3.1"},
+    authorizing_subject_id="user_123",
+    agent_session_id="agsess_01J9X0001",
+    delegation_type="supervised",
+    resource={"type": "Patient", "id": "pat_456", "patient_id": "pat_456"},
+    phi_touched=True,
+    data_classification="PHI",
+    chain_depth=1,
+)
+```
+
+When the authenticating credential and the acting agent instance are distinct
+identities (RFC 0001 three-role model), pass `acting_subject_id=` to record the
+instance in `delegation.acting.subject_id` while `actor.subject_id` keeps the
+credential. The agent descriptor is strictly validated: only the six schema
+keys are accepted (`interface`, `vendor`, `model_family`, `model_version`,
+`harness`, `harness_version`), string values only, 128 chars max — free-text
+prompt content can never ride along.
+
+To record when a human cancels an agent session — `action_name` carries the
+override category (RFC 0001 §7.3); metadata keys must be allowlisted in
+`AuditLoggerConfig(metadata_allowlist={"override_category"})` or they are dropped:
+
+```python
+logger.audit_human_override(
+    "agsess_01J9X0001",
+    actor={"subject_id": "user_123", "subject_type": "human"},
+    action_name="cancel_agent_session",
+    metadata={"override_category": "user_cancelled"},
+)
+```
+
+For session lifecycle bookends:
+
+```python
+agent_desc = {"interface": "mcp", "vendor": "acme", "model_family": "model_x"}
+
+logger.audit_agent_session_start(
+    agent_subject_id="agent_cred_009",
+    agent=agent_desc,
+    authorizing_subject_id="user_123",
+    agent_session_id="agsess_01J9X0001",
+    delegation_type="supervised",
+)
+
+# ... agent does work ...
+
+logger.audit_agent_session_end(
+    agent_subject_id="agent_cred_009",
+    agent=agent_desc,
+    authorizing_subject_id="user_123",
+    agent_session_id="agsess_01J9X0001",
+    delegation_type="supervised",
+)
+```
+
+`audit()` also gained `delegation=` and `action_name=` kwargs for callers who build the delegation block manually or need a named action on any event.
+
+See [docs/migrating-1.1-to-2.0.md](docs/migrating-1.1-to-2.0.md) for the full delegation model and DynamoDB query guidance.
+
 ## Schema conformance
 
-All events conform to [bh-audit-schema v1.1](https://github.com/bh-healthcare/bh-audit-schema)
-(currently vendoring **v1.1.2**). The v1.1 schema adds:
-- `DENIED` outcome status (for authorization denials)
-- Conditional FAILURE validation (requires `error_type` + `error_message`)
-- `maxLength`/`minLength` bounds on all string fields
-- Scalar-only metadata enforcement
+All events conform to [bh-audit-schema v2.0](https://github.com/bh-healthcare/bh-audit-schema)
+(currently vendoring tag **v2.0.0**, commit `4b505efcd93e1d5f5001b606f7c4dd3252de7ad2`). The v2.0 schema adds:
+- `"agent"` actor type and `"OVERRIDE"` action type
+- `delegation` block for agent attribution (RFC 0001)
+- Three conditional validation rules (agent⇒delegation; chain_depth≥2⟺parent_agent_session_id; OVERRIDE⇒human+AgentSession)
+- New types: `DelegationBlock`, `ActingBlock`, `AuthorizingBlock`, `AgentDescriptorBlock`, `DelegationType`, `AgentInterface`
 
-The vendored v1.1 schema (as of 1.1.2) defines `ActionType`, `OutcomeStatus`, and
-`DataClassification` as named `$defs` referenced via `$ref`; the accepted values are
-unchanged but downstream code can now derive enum allowlists from the schema instead
-of duplicating them.
+Schema 1.0 and 1.1 remain supported via `target_schema_version`. See the [migration guide](docs/migrating-1.1-to-2.0.md) for downgrade options.
 
 ## Optional schema validation
 
@@ -312,7 +379,7 @@ event = {...}
 validate_event(event)  # raises ValidationError on failure
 ```
 
-Validates against the vendored bh-audit-schema v1.1 JSON schema included in the package.
+Validates against the vendored bh-audit-schema v2.0 JSON schema included in the package.
 
 ## Chain hashing (integrity)
 
@@ -376,6 +443,10 @@ config = AuditLoggerConfig(
 ```
 
 See [docs/telemetry.md](docs/telemetry.md) for the full privacy commitment and payload format.
+
+## Emission tier (RFC §11)
+
+This library provides **instrumented/cooperative-tier** emission (SDK instrumentation), as defined in RFC §11. Events are emitted explicitly by instrumented application code, not captured transparently at a network or OS layer.
 
 ## Related projects
 
