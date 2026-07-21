@@ -30,6 +30,7 @@ def validating_config() -> AuditLoggerConfig:
         service_environment="test",
         validate_events=True,
         validation_failure_mode="drop",
+        target_schema_version="1.1",
     )
 
 
@@ -169,3 +170,97 @@ def test_emit_method_with_invalid_event_dropped(
     logger.emit(event)
     assert len(sink) == 0
     assert logger.stats.events_dropped_total >= 1
+
+
+# ------------------------------------------------------------------
+# v2.0 default-config live validation path
+# ------------------------------------------------------------------
+
+
+class TestDefaultV20ValidationPath:
+    """Exercises validate_events=True with the DEFAULT (2.0) schema config.
+
+    No target_schema_version pin — relies on the AuditLoggerConfig default.
+    """
+
+    def _make_v20_config(self, *, failure_mode: str) -> AuditLoggerConfig:
+        return AuditLoggerConfig(
+            service_name="test-service",
+            service_environment="test",
+            validate_events=True,
+            validation_failure_mode=failure_mode,  # type: ignore[arg-type]
+            # target_schema_version intentionally omitted → defaults to "2.0"
+        )
+
+    def test_agent_action_emits_and_validates_v20(self) -> None:
+        """Positive: audit_agent_action produces a 2.0 event that passes live validation."""
+        sink = MemorySink()
+        config = self._make_v20_config(failure_mode="raise")
+        logger = AuditLogger(config=config, sink=sink)
+
+        logger.audit_agent_action(
+            "READ",
+            agent_subject_id="agent_1",
+            agent={"interface": "mcp"},
+            authorizing_subject_id="clin_9",
+            agent_session_id="agsess_1",
+            delegation_type="supervised",
+            resource={"type": "Patient", "id": "p1"},
+        )
+
+        assert len(sink) == 1
+        emitted = sink.events[0]
+        assert emitted["schema_version"] == "2.0"
+
+    def test_human_access_emits_cleanly_under_v20(self) -> None:
+        """Positive: a plain human audit_access event passes live 2.0 validation."""
+        sink = MemorySink()
+        config = self._make_v20_config(failure_mode="raise")
+        logger = AuditLogger(config=config, sink=sink)
+
+        logger.audit_access(
+            "READ",
+            actor={"subject_id": "user-1", "subject_type": "human"},
+            resource={"type": "Patient", "id": "p2"},
+        )
+
+        assert len(sink) == 1
+        emitted = sink.events[0]
+        assert emitted["schema_version"] == "2.0"
+
+    def test_v20_drop_mode_drops_schema_invalid_event(self) -> None:
+        """Negative: a hand-built v2.0 event with additionalProperties violation is dropped."""
+        sink = MemorySink()
+        config = self._make_v20_config(failure_mode="drop")
+        logger = AuditLogger(config=config, sink=sink)
+
+        # Build a structurally valid-looking event but violate additionalProperties:false
+        # on delegation.acting.agent by adding an undeclared field. Minimal validation
+        # (required-field only) would pass; full JSON Schema rejects it.
+        bad_event: dict[str, Any] = {
+            "schema_version": "2.0",
+            "event_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee2",
+            "timestamp": "2026-07-13T12:00:00.000Z",
+            "service": {"name": "test-service", "environment": "test"},
+            "actor": {"subject_id": "agent_1", "subject_type": "agent"},
+            "action": {"type": "READ"},
+            "resource": {"type": "Patient", "id": "p1"},
+            "outcome": {"status": "SUCCESS"},
+            "delegation": {
+                "acting": {
+                    "subject_id": "agent_1",
+                    "subject_type": "agent",
+                    # "foo" is undeclared — violates additionalProperties:false
+                    "agent": {"interface": "mcp", "foo": "bar"},
+                },
+                "authorizing": {"subject_id": "clin_9", "subject_type": "human"},
+                "delegation_type": "supervised",
+                "agent_session_id": "agsess_1",
+            },
+        }
+
+        logger.emit(bad_event)
+
+        assert len(sink) == 0, "invalid event must be dropped"
+        assert logger.stats.validation_failures_total >= 1
+        assert logger.stats.events_dropped_total >= 1

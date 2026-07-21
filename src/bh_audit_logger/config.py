@@ -23,13 +23,22 @@ class AuditLoggerConfig:
 
     Raises ``ValueError`` at construction if ``service_name`` is empty or
     numeric constraints are violated.
+
+    v2.0 schema supports agent-created events; ``agent_event_downgrade_mode``
+    controls handling when emitting to v1.x targets.
+
+    .. warning::
+        Setting ``default_actor_type="agent"`` makes plain ``audit()`` calls
+        fail minimal validation (agent actor requires a ``delegation`` block).
+        Only set it if every call supplies a ``delegation`` block; prefer
+        ``audit_agent_action()`` instead.
     """
 
     service_name: str
     service_environment: str = "unknown"
     service_version: str | None = None
     default_actor_id: str = "unknown"
-    default_actor_type: Literal["human", "service"] = "service"
+    default_actor_type: Literal["human", "service", "agent"] = "service"
     metadata_allowlist: frozenset[str] = field(default_factory=frozenset)
     sanitize_errors: bool = True
     error_message_max_len: int = 200
@@ -40,7 +49,8 @@ class AuditLoggerConfig:
     id_factory: Callable[[], str] = field(default_factory=lambda: lambda: str(uuid.uuid4()))
     validate_events: bool = False
     validation_failure_mode: Literal["drop", "log_and_emit", "raise"] = "drop"
-    target_schema_version: Literal["1.0", "1.1"] = "1.1"
+    target_schema_version: Literal["1.0", "1.1", "2.0"] = "2.0"
+    agent_event_downgrade_mode: Literal["strip", "raise"] = "raise"
 
     # Integrity chain (v1.0)
     enable_integrity: bool = False

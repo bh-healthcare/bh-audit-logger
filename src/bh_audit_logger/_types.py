@@ -1,5 +1,5 @@
 """
-Typed event block definitions conforming to bh-audit-schema v1.1.
+Typed event block definitions conforming to bh-audit-schema v2.0.
 
 Uses the required-base / optional-extension pattern so type checkers
 enforce required fields (e.g. ServiceBlock must have ``name``).
@@ -18,13 +18,16 @@ ActionType = Literal[
     "LOGIN",
     "LOGOUT",
     "PRINT",
+    "OVERRIDE",
     "OTHER",
 ]
 OutcomeStatus = Literal["SUCCESS", "FAILURE", "DENIED"]
-ActorType = Literal["human", "service"]
+ActorType = Literal["human", "service", "agent"]
 DataClassification = Literal["PHI", "PII", "NONE", "UNKNOWN"]
 EmitFailureMode = Literal["silent", "log", "raise"]
 HashAlgorithm = Literal["sha256", "sha384", "sha512"]
+DelegationType = Literal["supervised", "autonomous", "scheduled"]
+AgentInterface = Literal["ui_driving", "api", "mcp", "cli", "sdk"]
 
 
 class _ServiceRequired(TypedDict):
@@ -87,6 +90,49 @@ class IntegrityBlock(TypedDict, total=False):
     hash_alg: HashAlgorithm
 
 
+class _AgentDescriptorRequired(TypedDict):
+    interface: AgentInterface
+
+
+class AgentDescriptorBlock(_AgentDescriptorRequired, total=False):
+    vendor: str
+    model_family: str
+    model_version: str
+    harness: str
+    harness_version: str
+
+
+class _ActingRequired(TypedDict):
+    subject_id: str
+    subject_type: Literal["agent"]
+    agent: AgentDescriptorBlock
+
+
+class ActingBlock(_ActingRequired, total=False):
+    pass
+
+
+class _AuthorizingRequired(TypedDict):
+    subject_id: str
+    subject_type: Literal["human"]
+
+
+class AuthorizingBlock(_AuthorizingRequired, total=False):
+    org_id: str
+
+
+class _DelegationRequired(TypedDict):
+    acting: ActingBlock
+    authorizing: AuthorizingBlock
+    delegation_type: DelegationType
+    agent_session_id: str
+
+
+class DelegationBlock(_DelegationRequired, total=False):
+    chain_depth: int
+    parent_agent_session_id: str
+
+
 class AuditEvent(TypedDict):
     """Audit event with required top-level keys enforced."""
 
@@ -101,3 +147,4 @@ class AuditEvent(TypedDict):
     correlation: NotRequired[CorrelationBlock]
     integrity: NotRequired[IntegrityBlock]
     metadata: NotRequired[dict[str, str | int | float | bool | None]]
+    delegation: NotRequired[DelegationBlock]

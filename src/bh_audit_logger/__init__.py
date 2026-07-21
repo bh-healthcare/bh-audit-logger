@@ -2,23 +2,29 @@
 bh-audit-logger: PHI-safe audit logging utilities for Python.
 
 Cloud-agnostic utilities for emitting structured audit events
-conforming to bh-audit-schema v1.1 for behavioral healthcare systems.
+conforming to bh-audit-schema v2.0 for behavioral healthcare systems.
 """
 
-__version__ = "1.1.1"
+__version__ = "2.0.0"
 
 from bh_audit_logger._chain import canonical_serialize, compute_chain_hash
 from bh_audit_logger._chain_state import ChainState
 from bh_audit_logger._queue import EmitQueue
 from bh_audit_logger._stats import AuditStats
 from bh_audit_logger._types import (
+    ActingBlock,
     ActionBlock,
     ActionType,
     ActorBlock,
     ActorType,
+    AgentDescriptorBlock,
+    AgentInterface,
     AuditEvent,
+    AuthorizingBlock,
     CorrelationBlock,
     DataClassification,
+    DelegationBlock,
+    DelegationType,
     EmitFailureMode,
     HashAlgorithm,
     IntegrityBlock,
@@ -83,11 +89,17 @@ __all__ = [
     # Type definitions
     "ActionBlock",
     "ActionType",
+    "ActingBlock",
     "ActorBlock",
     "ActorType",
+    "AgentDescriptorBlock",
+    "AgentInterface",
     "AuditEvent",
+    "AuthorizingBlock",
     "CorrelationBlock",
     "DataClassification",
+    "DelegationBlock",
+    "DelegationType",
     "EmitFailureMode",
     "HashAlgorithm",
     "IntegrityBlock",

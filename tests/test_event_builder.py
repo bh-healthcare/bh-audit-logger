@@ -54,12 +54,12 @@ class TestRequiredFields:
         }
         assert required_keys.issubset(set(event.keys()))
 
-    def test_schema_version_is_1_1(
+    def test_schema_version_is_2_0(
         self, fixed_config: AuditLoggerConfig, memory_sink: MemorySink
     ) -> None:
         logger = AuditLogger(config=fixed_config, sink=memory_sink)
         event = logger.audit("READ", resource={"type": "Patient"})
-        assert event["schema_version"] == "1.1"
+        assert event["schema_version"] == "2.0"
 
     def test_event_id_is_deterministic(
         self, fixed_config: AuditLoggerConfig, memory_sink: MemorySink
@@ -456,7 +456,7 @@ class TestFrozenConfig:
 
     def test_config_target_schema_version_default(self) -> None:
         cfg = AuditLoggerConfig(service_name="test")
-        assert cfg.target_schema_version == "1.1"
+        assert cfg.target_schema_version == "2.0"
 
     def test_config_rejects_empty_service_name(self) -> None:
         with pytest.raises(ValueError, match="service_name"):

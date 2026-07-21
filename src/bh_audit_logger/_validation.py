@@ -26,7 +26,7 @@ class AuditValidationError(Exception):
         super().__init__(f"Audit event {event_id} failed validation: {'; '.join(errors)}")
 
 
-def _get_validator(schema_version: str = "1.1") -> Any:
+def _get_validator(schema_version: str = "2.0") -> Any:
     """Load and cache a JSON Schema validator for the given version."""
     if schema_version in _validators:
         return _validators[schema_version]
@@ -49,7 +49,7 @@ def _get_validator(schema_version: str = "1.1") -> Any:
     return _validators[schema_version]
 
 
-def validate_event_schema(event: dict[str, Any], schema_version: str = "1.1") -> list[str]:
+def validate_event_schema(event: dict[str, Any], schema_version: str = "2.0") -> list[str]:
     """Validate an audit event against the vendored schema.
 
     Returns a list of validation error messages. Empty list means valid.

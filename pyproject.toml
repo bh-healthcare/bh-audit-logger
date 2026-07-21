@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bh-audit-logger"
-version = "1.1.1"
-description = "Cloud-agnostic Python audit logger for emitting PHI-safe behavioral healthcare audit events conforming to bh-audit-schema v1.1"
+version = "2.0.0"
+description = "Cloud-agnostic Python audit logger for emitting PHI-safe behavioral healthcare audit events conforming to bh-audit-schema v2.0"
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.11"
@@ -43,7 +43,7 @@ dev = [
     "typer>=0.9,<1",               # CLI tests
 ]
 jsonschema = [
-    "jsonschema>=4.0.0,<5",        # Full JSON schema validation (optional)
+    "jsonschema[format-nongpl]>=4.0.0,<5",        # Full JSON schema validation (optional)
 ]
 dynamodb = [
     "boto3>=1.34,<2",              # DynamoDB audit sink (optional)
@@ -52,7 +52,7 @@ cli = [
     "typer>=0.9,<1",               # Verifier CLI (bh-audit verify)
 ]
 all = [
-    "jsonschema>=4.0.0,<5",
+    "jsonschema[format-nongpl]>=4.0.0,<5",
     "boto3>=1.34,<2",
     "typer>=0.9,<1",
 ]

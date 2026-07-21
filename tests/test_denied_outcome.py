@@ -131,7 +131,7 @@ def test_audit_access_denied_passes_schema_validation(
         resource={"type": "ClinicalNote"},
     )
     assert result is not None
-    errors = validate_event_schema(result, "1.1")
+    errors = validate_event_schema(result, "2.0")
     assert errors == [], f"Schema validation errors: {errors}"
 
 

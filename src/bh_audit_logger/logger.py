@@ -1,7 +1,7 @@
 """
 Core AuditLogger class.
 
-Builds and emits PHI-safe audit events conforming to bh-audit-schema v1.1.
+Builds and emits PHI-safe audit events conforming to bh-audit-schema v2.0.
 """
 
 from __future__ import annotations
@@ -18,8 +18,11 @@ from bh_audit_logger._types import (
     ActionBlock,
     ActionType,
     ActorBlock,
+    AgentDescriptorBlock,
     AuditEvent,
     DataClassification,
+    DelegationBlock,
+    DelegationType,
     OutcomeBlock,
     ServiceBlock,
 )
@@ -35,7 +38,7 @@ _SCALAR_TYPES = (str, int, float, bool, type(None))
 
 
 class AuditLogger:
-    """Emit PHI-safe audit events conforming to bh-audit-schema v1.1.
+    """Emit PHI-safe audit events conforming to bh-audit-schema v2.0.
 
     Events are built as typed dicts, validated for required fields,
     then forwarded to a pluggable sink (default: LoggingSink).
@@ -301,6 +304,8 @@ class AuditLogger:
         phi_touched: bool | None = None,
         data_classification: DataClassification | None = None,
         error: Exception | str | None = None,
+        delegation: DelegationBlock | dict[str, Any] | None = None,
+        action_name: str | None = None,
     ) -> dict[str, Any] | None:
         """Build, emit, and return an audit event.
 
@@ -310,16 +315,27 @@ class AuditLogger:
         cfg = self._config
         now = cfg.time_source()
 
+        actor_block = self._build_actor(actor)
+        delegation_dict: dict[str, Any] | None = (
+            dict(delegation) if delegation is not None else None
+        )
+        actor_block, delegation_dict = self._enforce_v2_target(
+            action_type=action_type,
+            actor=actor_block,
+            delegation=delegation_dict,
+        )
+
         event: AuditEvent = {
             "schema_version": cfg.target_schema_version,
             "event_id": cfg.id_factory(),
             "timestamp": now.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
             "service": self._build_service(),
-            "actor": self._build_actor(actor),
+            "actor": actor_block,
             "action": self._build_action(
                 action_type,
                 phi_touched=phi_touched,
                 data_classification=data_classification,
+                action_name=action_name,
             ),
             "resource": resource or {"type": "unknown"},  # type: ignore[typeddict-item]
             "outcome": self._build_outcome(outcome, error),
@@ -330,6 +346,9 @@ class AuditLogger:
 
         if metadata:
             event["metadata"] = metadata  # type: ignore[typeddict-item]
+
+        if delegation_dict is not None:
+            event["delegation"] = delegation_dict  # type: ignore[typeddict-item]
 
         try:
             prepared: dict[str, Any] = self._prepare(event)  # type: ignore[arg-type]
@@ -446,9 +465,287 @@ class AuditLogger:
             data_classification=data_classification,
         )
 
+    def audit_agent_action(
+        self,
+        action_type: ActionType,
+        *,
+        agent_subject_id: str,
+        agent: AgentDescriptorBlock | dict[str, Any],
+        authorizing_subject_id: str,
+        agent_session_id: str,
+        delegation_type: DelegationType,
+        resource: dict[str, Any],
+        chain_depth: int | None = None,
+        parent_agent_session_id: str | None = None,
+        authorizing_org_id: str | None = None,
+        acting_subject_id: str | None = None,
+        action_name: str | None = None,
+        outcome: OutcomeBlock | dict[str, Any] | None = None,
+        correlation: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+        phi_touched: bool | None = None,
+        data_classification: DataClassification | None = None,
+        error: Exception | str | None = None,
+    ) -> dict[str, Any] | None:
+        """Emit an agent-mediated audit event with a full delegation block.
+
+        Sets ``actor.subject_type="agent"`` and builds ``delegation`` per
+        RFC 0001. Returns the emitted event dict, or ``None`` if dropped.
+
+        ``agent_subject_id`` is the authenticating credential placed in
+        ``actor.subject_id``. ``acting_subject_id``, when provided, is the
+        acting instance identity placed in ``delegation.acting.subject_id``
+        (RFC three-role separation: credential vs instance). Omit to keep
+        both IDs identical (backward-compatible default).
+
+        Raises:
+            ValueError: If ``agent`` descriptor contains unknown keys, is missing
+                ``"interface"``, or has any value that is not a str or exceeds 128 chars.
+        """
+        _AGENT_ALLOWED_KEYS = {
+            "interface",
+            "vendor",
+            "model_family",
+            "model_version",
+            "harness",
+            "harness_version",
+        }
+        agent_dict = dict(agent)
+        unknown_keys = set(agent_dict) - _AGENT_ALLOWED_KEYS
+        if unknown_keys:
+            raise ValueError(f"agent descriptor contains unknown key(s): {sorted(unknown_keys)}")
+        if "interface" not in agent_dict:
+            raise ValueError("agent descriptor is missing required key 'interface'")
+        for k, v in agent_dict.items():
+            if not isinstance(v, str):
+                raise ValueError(
+                    f"agent descriptor value for {k!r} must be a str, got {type(v).__name__!r}"
+                )
+            if len(v) > 128:
+                raise ValueError(
+                    f"agent descriptor value for {k!r} exceeds 128 chars (got {len(v)})"
+                )
+        authorizing: dict[str, Any] = {
+            "subject_id": authorizing_subject_id,
+            "subject_type": "human",
+        }
+        if authorizing_org_id is not None:
+            authorizing["org_id"] = authorizing_org_id
+        acting_id = acting_subject_id if acting_subject_id is not None else agent_subject_id
+        delegation: dict[str, Any] = {
+            "acting": {
+                "subject_id": acting_id,
+                "subject_type": "agent",
+                "agent": agent_dict,
+            },
+            "authorizing": authorizing,
+            "delegation_type": delegation_type,
+            "agent_session_id": agent_session_id,
+        }
+        if chain_depth is not None:
+            delegation["chain_depth"] = chain_depth
+        if parent_agent_session_id is not None:
+            delegation["parent_agent_session_id"] = parent_agent_session_id
+        actor: dict[str, Any] = {
+            "subject_id": agent_subject_id,
+            "subject_type": "agent",
+        }
+        return self.audit(
+            action_type,
+            actor=actor,
+            resource=resource,
+            outcome=outcome,
+            correlation=correlation,
+            metadata=metadata,
+            phi_touched=phi_touched,
+            data_classification=data_classification,
+            error=error,
+            delegation=delegation,
+            action_name=action_name,
+        )
+
+    def audit_human_override(
+        self,
+        agent_session_id: str,
+        *,
+        actor: ActorBlock | dict[str, Any],
+        action_name: str | None = None,
+        outcome: OutcomeBlock | dict[str, Any] | None = None,
+        correlation: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Emit an OVERRIDE event: a human interrupts/cancels an agent session.
+
+        Refuses non-human actors (RFC 0001 §7.3). Resource is always
+        ``{"type": "AgentSession", "id": agent_session_id}``; no delegation.
+        ``action_name`` carries the override category per RFC §7.3,
+        e.g. ``"cancel_agent_session"``.
+        Returns the emitted event dict on success, or ``None`` if dropped.
+        """
+        if dict(actor).get("subject_type") != "human":
+            raise ValueError("audit_human_override requires a human actor")
+        return self.audit(
+            "OVERRIDE",
+            actor=actor,
+            resource={"type": "AgentSession", "id": agent_session_id},
+            action_name=action_name,
+            outcome=outcome,
+            correlation=correlation,
+            metadata=metadata,
+            phi_touched=False,
+            data_classification="NONE",
+        )
+
+    def audit_agent_session_start(
+        self,
+        *,
+        agent_subject_id: str,
+        agent: AgentDescriptorBlock | dict[str, Any],
+        authorizing_subject_id: str,
+        agent_session_id: str,
+        delegation_type: DelegationType,
+        chain_depth: int = 1,
+        parent_agent_session_id: str | None = None,
+        authorizing_org_id: str | None = None,
+        acting_subject_id: str | None = None,
+        correlation: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Emit the RFC 0001 §7.2 session-start event: CREATE on AgentSession."""
+        return self._audit_session_lifecycle(
+            "CREATE",
+            "agent_session_start",
+            agent_subject_id=agent_subject_id,
+            agent=agent,
+            authorizing_subject_id=authorizing_subject_id,
+            agent_session_id=agent_session_id,
+            delegation_type=delegation_type,
+            chain_depth=chain_depth,
+            parent_agent_session_id=parent_agent_session_id,
+            authorizing_org_id=authorizing_org_id,
+            acting_subject_id=acting_subject_id,
+            correlation=correlation,
+            metadata=metadata,
+        )
+
+    def audit_agent_session_end(
+        self,
+        *,
+        agent_subject_id: str,
+        agent: AgentDescriptorBlock | dict[str, Any],
+        authorizing_subject_id: str,
+        agent_session_id: str,
+        delegation_type: DelegationType,
+        chain_depth: int = 1,
+        parent_agent_session_id: str | None = None,
+        authorizing_org_id: str | None = None,
+        acting_subject_id: str | None = None,
+        correlation: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Emit the RFC 0001 §7.2 session-end event: UPDATE on AgentSession."""
+        return self._audit_session_lifecycle(
+            "UPDATE",
+            "agent_session_end",
+            agent_subject_id=agent_subject_id,
+            agent=agent,
+            authorizing_subject_id=authorizing_subject_id,
+            agent_session_id=agent_session_id,
+            delegation_type=delegation_type,
+            chain_depth=chain_depth,
+            parent_agent_session_id=parent_agent_session_id,
+            authorizing_org_id=authorizing_org_id,
+            acting_subject_id=acting_subject_id,
+            correlation=correlation,
+            metadata=metadata,
+        )
+
+    def _audit_session_lifecycle(
+        self,
+        action_type: ActionType,
+        action_name: str,
+        *,
+        agent_subject_id: str,
+        agent: AgentDescriptorBlock | dict[str, Any],
+        authorizing_subject_id: str,
+        agent_session_id: str,
+        delegation_type: DelegationType,
+        chain_depth: int,
+        parent_agent_session_id: str | None,
+        authorizing_org_id: str | None,
+        acting_subject_id: str | None,
+        correlation: dict[str, Any] | None,
+        metadata: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        return self.audit_agent_action(
+            action_type,
+            agent_subject_id=agent_subject_id,
+            agent=agent,
+            authorizing_subject_id=authorizing_subject_id,
+            agent_session_id=agent_session_id,
+            delegation_type=delegation_type,
+            resource={"type": "AgentSession", "id": agent_session_id},
+            chain_depth=chain_depth,
+            parent_agent_session_id=parent_agent_session_id,
+            authorizing_org_id=authorizing_org_id,
+            acting_subject_id=acting_subject_id,
+            action_name=action_name,
+            correlation=correlation,
+            metadata=metadata,
+            phi_touched=False,
+            data_classification="NONE",
+        )
+
     # ------------------------------------------------------------------
     # Private builders
     # ------------------------------------------------------------------
+
+    def _enforce_v2_target(
+        self,
+        *,
+        action_type: str,
+        actor: dict[str, Any],
+        delegation: dict[str, Any] | None,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Enforce the downgrade policy when v2-only data targets a v1.x schema.
+
+        Returns possibly-rewritten (actor, delegation). OVERRIDE has no v1.x
+        representation, so it raises regardless of mode.
+        """
+        cfg = self._config
+        if cfg.target_schema_version == "2.0":
+            return actor, delegation
+        if action_type == "OVERRIDE":
+            raise ValueError(
+                "action_type OVERRIDE requires target_schema_version='2.0' "
+                f"(configured: {cfg.target_schema_version!r})"
+            )
+        if delegation is None and actor.get("subject_type") != "agent":
+            return actor, delegation
+        if cfg.agent_event_downgrade_mode == "raise":
+            raise ValueError(
+                "agent/delegation audit data requires target_schema_version='2.0' "
+                f"(configured: {cfg.target_schema_version!r}). Set "
+                "agent_event_downgrade_mode='strip' to collapse to the "
+                "authorizing human identity instead."
+            )
+        authorizing_id = (delegation or {}).get("authorizing", {}).get("subject_id", "")
+        if not authorizing_id:
+            raise ValueError(
+                "stripping requires a delegation block with an authorizing human identity; "
+                "cannot fabricate human attribution"
+            )
+        collapsed_actor: dict[str, Any] = {
+            "subject_id": authorizing_id,
+            "subject_type": "human",
+        }
+        _log.warning(
+            "Stripping v2.0 delegation for target_schema_version=%s: "
+            "collapsing actor to authorizing human %s",
+            cfg.target_schema_version,
+            collapsed_actor["subject_id"],
+        )
+        return collapsed_actor, None
 
     def _build_service(self) -> ServiceBlock:
         cfg = self._config
@@ -478,8 +775,11 @@ class AuditLogger:
         *,
         phi_touched: bool | None = None,
         data_classification: DataClassification | None = None,
+        action_name: str | None = None,
     ) -> ActionBlock:
         action: ActionBlock = {"type": action_type}
+        if action_name is not None:
+            action["name"] = action_name
         if phi_touched is not None:
             action["phi_touched"] = phi_touched
         action["data_classification"] = data_classification or "UNKNOWN"

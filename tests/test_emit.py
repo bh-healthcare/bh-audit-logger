@@ -89,6 +89,7 @@ def test_emit_with_validation_enabled() -> None:
         service_environment="test",
         validate_events=True,
         validation_failure_mode="drop",
+        target_schema_version="1.1",
     )
     logger = AuditLogger(config=config, sink=sink)
     event = make_test_event()
